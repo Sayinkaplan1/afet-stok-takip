@@ -1,0 +1,97 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    font-family: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  }
+
+  html,
+  body {
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .font-serif-display {
+    font-family: 'Source Serif 4', Georgia, serif;
+  }
+
+  .font-mono-num {
+    font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Minimal editorial scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #E6E2D9;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #BDB7AA;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #9B9486;
+}
+
+/* Eye-friendly calm cartographic sea-blue canvas backdrop */
+.bg-atlas-paper {
+  background-color: #B2D0E4;
+  background-image:
+    radial-gradient(circle at 50% 48%, #BED8EA 0%, #ACCBE0 65%, #99BDD6 100%);
+}
+
+/* Animated dashed shipment route */
+@keyframes dashFlow {
+  from {
+    stroke-dashoffset: 28;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.shipment-arc {
+  stroke-dasharray: 4 4;
+  animation: dashFlow 1.5s linear infinite;
+}
+
+@keyframes depotRing {
+  0% {
+    transform: scale(0.85);
+    opacity: 0.75;
+  }
+  75% {
+    transform: scale(2.3);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(2.3);
+    opacity: 0;
+  }
+}
+
+.depot-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: depotRing 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+/* Harmonized MapLibre popup styling */
+.afet-map-popup .maplibregl-popup-content {
+  background: #F3F0E9;
+  border: 1px solid #C6C0B4;
+  border-radius: 8px;
+  padding: 8px 10px;
+  box-shadow: 0 12px 28px rgba(23, 22, 20, 0.16);
+}
+
+.afet-map-popup .maplibregl-popup-tip {
+  border-top-color: #F3F0E9;
+}
