@@ -113,6 +113,61 @@ const PASSIVE_TOP = '#D5D1C8';
 const PASSIVE_SIDE = '#B9B4A9';
 const PASSIVE_BORDER = '#C1BCB0';
 
+/**
+ * Shared GPU Material Pool:
+ * Reuses ~7 cached materials across all 81 provinces instead of allocating 162+ materials.
+ * Mobile uses MeshLambertMaterial (much faster fragment shader on Mali/Adreno GPUs).
+ */
+const provinceMaterialPool = new Map<string, [THREE.Material, THREE.Material]>();
+const borderMaterialPool = new Map<string, THREE.LineBasicMaterial>();
+
+function getSharedProvinceMaterials(
+  status: StockStatus,
+  isActive: boolean,
+  isHero: boolean,
+  isMobile: boolean,
+): [THREE.Material, THREE.Material] {
+  const key = `${status}:${isActive ? 1 : 0}:${isHero ? 1 : 0}:${isMobile ? 'm' : 'd'}`;
+  const cached = provinceMaterialPool.get(key);
+  if (cached) return cached;
+
+  const pal = PALETTE[status];
+  const topColor = !isActive ? PASSIVE_TOP : isHero ? pal.topHero : pal.top;
+  const sideColor = !isActive ? PASSIVE_SIDE : isHero ? pal.sideHero : pal.side;
+
+  const pair: [THREE.Material, THREE.Material] = isMobile
+    ? [
+        new THREE.MeshLambertMaterial({ color: topColor }),
+        new THREE.MeshLambertMaterial({ color: sideColor }),
+      ]
+    : [
+        new THREE.MeshStandardMaterial({ color: topColor, roughness: 0.72, metalness: 0.03 }),
+        new THREE.MeshStandardMaterial({ color: sideColor, roughness: 0.82, metalness: 0.04 }),
+      ];
+
+  provinceMaterialPool.set(key, pair);
+  return pair;
+}
+
+function getSharedBorderMaterial(
+  status: StockStatus,
+  isActive: boolean,
+  isHero: boolean,
+): THREE.LineBasicMaterial {
+  const key = `${status}:${isActive ? 1 : 0}:${isHero ? 1 : 0}`;
+  const cached = borderMaterialPool.get(key);
+  if (cached) return cached;
+
+  const pal = PALETTE[status];
+  const mat = new THREE.LineBasicMaterial({
+    color: !isActive ? PASSIVE_BORDER : isHero ? pal.borderHero : pal.border,
+    transparent: true,
+    opacity: isHero ? 0.95 : isActive ? 0.85 : 0.45,
+  });
+  borderMaterialPool.set(key, mat);
+  return mat;
+}
+
 const WATER_LABELS: Array<{ id: string; name: string; sx: number; sy: number; isLake?: boolean }> = [
   { id: 'karadeniz', name: 'KARADENİZ', sx: 485, sy: 148 },
   { id: 'marmara', name: 'Marmara', sx: 146, sy: 245, isLake: true },
@@ -146,13 +201,13 @@ function StudioLights({ isMobile }: { isMobile: boolean }) {
 
   return (
     <group ref={groupRef}>
-      <ambientLight intensity={0.78} color="#FAF6EE" />
-      <hemisphereLight args={['#FFFDF8', '#C9C2B3', 0.65]} />
+      <ambientLight intensity={isMobile ? 0.88 : 0.78} color="#FAF6EE" />
+      <hemisphereLight args={['#FFFDF8', '#C9C2B3', isMobile ? 0.72 : 0.65]} />
       <directionalLight
         position={[11, 22, 13]}
         intensity={1.15}
         color="#FFF9EE"
-        castShadow
+        castShadow={!isMobile}
         shadow-mapSize={[shadowSize, shadowSize]}
         shadow-camera-left={-18}
         shadow-camera-right={18}
@@ -255,6 +310,7 @@ function ProvinceBlock3D({
   isHovered,
   isSelected,
   isHero,
+  isMobile,
   onHover,
   onLeave,
   onClick,
@@ -267,6 +323,7 @@ function ProvinceBlock3D({
   isHovered: boolean;
   isSelected: boolean;
   isHero: boolean;
+  isMobile: boolean;
   onHover: (city: ProvinceDisasterData, screenPos: { x: number; y: number }) => void;
   onLeave: (cityId: string) => void;
   onClick: (city: ProvinceDisasterData) => void;
@@ -281,46 +338,49 @@ function ProvinceBlock3D({
 
   const pal = PALETTE[city.status];
 
-  const materials = useMemo(() => {
-    const topColor = !isActive ? PASSIVE_TOP : isHero ? pal.topHero : pal.top;
-    const sideColor = !isActive ? PASSIVE_SIDE : isHero ? pal.sideHero : pal.side;
-    return [
-      new THREE.MeshStandardMaterial({
-        color: topColor,
-        roughness: 0.72,
-        metalness: 0.03,
-      }),
-      new THREE.MeshStandardMaterial({
-        color: sideColor,
-        roughness: 0.82,
-        metalness: 0.04,
-      }),
-    ];
-  }, [isActive, isHero, pal.top, pal.topHero, pal.side, pal.sideHero]);
+  const materials = useMemo(
+    () => getSharedProvinceMaterials(city.status, isActive, isHero, isMobile),
+    [city.status, isActive, isHero, isMobile],
+  );
 
-  useEffect(() => {
-    return () => {
-      materials.forEach((m) => m.dispose());
-    };
-  }, [materials]);
+  const borderMaterial = useMemo(
+    () => getSharedBorderMaterial(city.status, isActive, isHero),
+    [city.status, isActive, isHero],
+  );
 
   useEffect(() => {
     setObjectLayerRecursive(visualGroupRef.current, isHero ? 1 : 0);
   }, [isHero]);
 
   useFrame((_, rawDelta) => {
-    if (!visualGroupRef.current) return;
-    const dt = Math.min(rawDelta, 0.05);
-    const k = 1 - Math.exp(-9.5 * dt);
+    const group = visualGroupRef.current;
+    if (!group) return;
 
     const targetY = isSelected ? 0.62 : isHovered ? 0.34 : !isActive ? -0.05 : 0;
     const targetScaleY = isSelected ? 2.1 : isHovered ? 1.32 : 1.0;
 
+    // Short-circuit idle provinces so 80 stationary blocks do zero matrix updates per frame
+    if (
+      Math.abs(currentY.current - targetY) < 0.0005 &&
+      Math.abs(currentScaleY.current - targetScaleY) < 0.0005
+    ) {
+      if (currentY.current !== targetY || currentScaleY.current !== targetScaleY) {
+        currentY.current = targetY;
+        currentScaleY.current = targetScaleY;
+        group.position.y = targetY;
+        group.scale.y = targetScaleY;
+      }
+      return;
+    }
+
+    const dt = Math.min(rawDelta, 0.05);
+    const k = 1 - Math.exp(-9.5 * dt);
+
     currentY.current = THREE.MathUtils.lerp(currentY.current, targetY, k);
     currentScaleY.current = THREE.MathUtils.lerp(currentScaleY.current, targetScaleY, k);
 
-    visualGroupRef.current.position.y = currentY.current;
-    visualGroupRef.current.scale.y = currentScaleY.current;
+    group.position.y = currentY.current;
+    group.scale.y = currentScaleY.current;
   });
 
   const depotPinPositions = useMemo(() => {
@@ -386,8 +446,8 @@ function ProvinceBlock3D({
         <mesh
           geometry={meshData.geometry}
           material={materials}
-          castShadow
-          receiveShadow
+          castShadow={!isMobile}
+          receiveShadow={!isMobile}
           raycast={isSelected ? undefined : noopRaycast}
           onDoubleClick={
             isActive && isSelected
@@ -400,13 +460,11 @@ function ProvinceBlock3D({
         />
 
         {/* Crisp top boundary outline */}
-        <lineSegments geometry={meshData.borderGeometry} raycast={noopRaycast}>
-          <lineBasicMaterial
-            color={!isActive ? PASSIVE_BORDER : isHero ? pal.borderHero : pal.border}
-            transparent
-            opacity={isHero ? 0.95 : isActive ? 0.85 : 0.45}
-          />
-        </lineSegments>
+        <lineSegments
+          geometry={meshData.borderGeometry}
+          material={borderMaterial}
+          raycast={noopRaycast}
+        />
 
         {/* Refined 3D Standing Micro-Beacons on top of the selected 3D province */}
         {isSelected &&
@@ -445,6 +503,7 @@ function CameraRig({
   const controlsRef = useRef<OrbitControlsImpl | null>(null);
   const desiredPos = useRef(new THREE.Vector3(...defaultCameraPos));
   const desiredTarget = useRef(new THREE.Vector3(...defaultCameraTarget));
+  const chaseOffsetRef = useRef(new THREE.Vector3());
   const isTransitioning = useRef(false);
   const userDragging = useRef(false);
 
@@ -509,12 +568,12 @@ function CameraRig({
 
       if (!userDragging.current) {
         // Position camera slightly behind & to the side of the moving 3D truck
-        const chaseOffset = new THREE.Vector3(
+        chaseOffsetRef.current.set(
           -tangent.x * 2.1 + tangent.z * 1.15,
           2.05,
           -tangent.z * 2.1 - tangent.x * 1.15,
         );
-        desiredPos.current.copy(position).add(chaseOffset);
+        desiredPos.current.copy(position).add(chaseOffsetRef.current);
         camera.position.lerp(desiredPos.current, k);
       }
 
@@ -558,13 +617,14 @@ function CameraRig({
   );
 }
 
-/** Projects 3D world centroids -> 2D screen coordinates directly into DOM refs at 60 FPS */
+/** Projects 3D world centroids -> 2D screen coordinates into DOM refs only when camera or hover changes */
 function ScreenProjector({
   provinces,
   meshById,
   hoveredCityId,
   showLabels,
   isZoomed,
+  isMobile,
   labelRefs,
   waterLabelRefs,
 }: {
@@ -573,17 +633,36 @@ function ScreenProjector({
   hoveredCityId: string | null;
   showLabels: boolean;
   isZoomed: boolean;
+  isMobile: boolean;
   labelRefs: React.MutableRefObject<Map<string, HTMLSpanElement>>;
   waterLabelRefs: React.MutableRefObject<Map<string, HTMLSpanElement>>;
 }) {
   const { camera, size } = useThree();
   const vec = useMemo(() => new THREE.Vector3(), []);
+  const lastSignatureRef = useRef('');
+
+  useEffect(() => {
+    lastSignatureRef.current = '';
+  }, [showLabels, isZoomed, isMobile, size.width, size.height, provinces]);
 
   useFrame(() => {
     if (!showLabels || isZoomed) return;
+
+    const p = camera.position;
+    const q = camera.quaternion;
+    const sig = `${p.x.toFixed(3)},${p.y.toFixed(3)},${p.z.toFixed(3)}|${q.x.toFixed(4)},${q.y.toFixed(4)},${q.z.toFixed(4)},${q.w.toFixed(4)}|${size.width}x${size.height}|${hoveredCityId ?? ''}`;
+    if (sig === lastSignatureRef.current) return;
+    lastSignatureRef.current = sig;
+
+    const hideCompactOnMobile = isMobile && p.y > 22;
+
     for (const city of provinces) {
       const el = labelRefs.current.get(city.id);
       if (!el) continue;
+      if (hideCompactOnMobile && COMPACT_CITY_IDS.has(city.id) && city.id !== hoveredCityId) {
+        el.style.visibility = 'hidden';
+        continue;
+      }
       const m = meshById.get(city.id);
       if (!m) continue;
       const [cx, cz] = svgToWorldXZ(city.centroid.x, city.centroid.y);
@@ -591,9 +670,10 @@ function ScreenProjector({
       vec.set(cx, yOff, cz).project(camera);
 
       if (vec.z > 1) {
-        el.style.opacity = '0';
+        el.style.visibility = 'hidden';
         continue;
       }
+      el.style.visibility = 'visible';
       const px = (vec.x * 0.5 + 0.5) * size.width;
       const py = (-vec.y * 0.5 + 0.5) * size.height;
       el.style.transform = `translate3d(${px.toFixed(1)}px, ${py.toFixed(1)}px, 0) translate(-50%, -50%)`;
@@ -605,9 +685,10 @@ function ScreenProjector({
       const [wx, wz] = svgToWorldXZ(w.sx, w.sy);
       vec.set(wx, 0.16, wz).project(camera);
       if (vec.z > 1) {
-        el.style.opacity = '0';
+        el.style.visibility = 'hidden';
         continue;
       }
+      el.style.visibility = 'visible';
       const px = (vec.x * 0.5 + 0.5) * size.width;
       const py = (-vec.y * 0.5 + 0.5) * size.height;
       el.style.transform = `translate3d(${px.toFixed(1)}px, ${py.toFixed(1)}px, 0) translate(-50%, -50%)`;
@@ -618,7 +699,13 @@ function ScreenProjector({
 }
 
 /** Calm cartographic blue sea & lake water surface surrounding and filling Turkey's coastlines & lake basins */
-function AtlasTablePlane({ onBackgroundClick }: { onBackgroundClick: () => void }) {
+function AtlasTablePlane({
+  isMobile,
+  onBackgroundClick,
+}: {
+  isMobile: boolean;
+  onBackgroundClick: () => void;
+}) {
   const seaRef = useRef<THREE.Mesh>(null);
   const lakePlaneRef = useRef<THREE.Mesh>(null);
   const gridRef = useRef<THREE.GridHelper>(null);
@@ -636,14 +723,18 @@ function AtlasTablePlane({ onBackgroundClick }: { onBackgroundClick: () => void 
         ref={seaRef}
         rotation={[-Math.PI / 2, 0, 0]}
         position={[0, -0.02, 0]}
-        receiveShadow
+        receiveShadow={!isMobile}
         onClick={(e) => {
           e.stopPropagation();
           onBackgroundClick();
         }}
       >
         <planeGeometry args={[140, 140]} />
-        <meshStandardMaterial color="#A2C6DE" roughness={0.78} metalness={0.05} />
+        {isMobile ? (
+          <meshLambertMaterial color="#A2C6DE" />
+        ) : (
+          <meshStandardMaterial color="#A2C6DE" roughness={0.78} metalness={0.05} />
+        )}
       </mesh>
 
       {/* Elevated glossy water level (y = 0.14) — laps naturally against 3D coastlines & fills Van, Tuz, Egirdir, Beysehir lake basins in clear blue! */}
@@ -651,17 +742,21 @@ function AtlasTablePlane({ onBackgroundClick }: { onBackgroundClick: () => void 
         ref={lakePlaneRef}
         rotation={[-Math.PI / 2, 0, 0]}
         position={[0, 0.14, 0]}
-        receiveShadow
+        receiveShadow={!isMobile}
         raycast={noopRaycast}
       >
         <planeGeometry args={[140, 140]} />
-        <meshStandardMaterial
-          color="#8FBBD8"
-          roughness={0.42}
-          metalness={0.08}
-          transparent
-          opacity={0.82}
-        />
+        {isMobile ? (
+          <meshLambertMaterial color="#8FBBD8" transparent opacity={0.82} />
+        ) : (
+          <meshStandardMaterial
+            color="#8FBBD8"
+            roughness={0.42}
+            metalness={0.08}
+            transparent
+            opacity={0.82}
+          />
+        )}
       </mesh>
 
       {/* Delicate maritime latitude/longitude chart grid */}
@@ -696,8 +791,16 @@ export function TurkeyMap3D({
     shipment: AidShipment;
     pos: { x: number; y: number };
   } | null>(null);
-  const [containerSize, setContainerSize] = useState({ width: 1280, height: 800 });
-  const [isTouchDevice, setIsTouchDevice] = useState(false);
+  const [containerSize, setContainerSize] = useState(() =>
+    typeof window !== 'undefined'
+      ? { width: window.innerWidth, height: window.innerHeight }
+      : { width: 1280, height: 800 },
+  );
+  const [isTouchDevice, setIsTouchDevice] = useState(() =>
+    typeof window !== 'undefined'
+      ? window.matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0
+      : false,
+  );
   const labelRefs = useRef<Map<string, HTMLSpanElement>>(new Map());
   const waterLabelRefs = useRef<Map<string, HTMLSpanElement>>(new Map());
   const leaveTimerRef = useRef<number | null>(null);
@@ -723,11 +826,13 @@ export function TurkeyMap3D({
     };
   }, []);
 
+  const isMobileViewport = containerSize.width < 768;
+
   const meshById = useMemo(() => {
     const map = new Map<string, Province3DMeshData>();
-    provinces.forEach((p) => map.set(p.id, getProvince3DMeshData(p)));
+    provinces.forEach((p) => map.set(p.id, getProvince3DMeshData(p, isMobileViewport)));
     return map;
-  }, [provinces]);
+  }, [provinces, isMobileViewport]);
 
   const provinceById = useMemo(() => {
     const map = new Map<string, ProvinceDisasterData>();
@@ -823,8 +928,6 @@ export function TurkeyMap3D({
     [isCityActive, onEnterStreetMap],
   );
 
-  const isMobileViewport = containerSize.width < 768;
-
   return (
     <div
       className="relative h-full w-full touch-none overflow-hidden select-none"
@@ -846,10 +949,10 @@ export function TurkeyMap3D({
 
       {/* Real WebGL Three.js 3D Scene */}
       <Canvas
-        shadows
-        dpr={isMobileViewport ? [1, 1.5] : [1, 2]}
+        shadows={!isMobileViewport}
+        dpr={isMobileViewport ? [1, 1.25] : [1, 2]}
         camera={{ position: [0, 17.8, 9.6], fov: 36, near: 0.1, far: 160 }}
-        gl={{ antialias: true, powerPreference: 'high-performance' }}
+        gl={{ antialias: !isMobileViewport, powerPreference: 'high-performance' }}
         className="h-full w-full"
       >
         <color attach="background" args={['#B2D0E4']} />
@@ -858,6 +961,7 @@ export function TurkeyMap3D({
         <StudioLights isMobile={isMobileViewport} />
 
         <AtlasTablePlane
+          isMobile={isMobileViewport}
           onBackgroundClick={() => {
             if (followedShipmentId) onFollowShipment(null);
             else if (selectedCityId) onSelectCity(null);
@@ -882,6 +986,7 @@ export function TurkeyMap3D({
                 isHovered={isHov}
                 isSelected={isSel}
                 isHero={isSel || isHov}
+                isMobile={isMobileViewport}
                 onHover={handleHover}
                 onLeave={handleLeave}
                 onClick={handleClick}
@@ -940,6 +1045,7 @@ export function TurkeyMap3D({
           hoveredCityId={hoveredCity?.id ?? null}
           showLabels={showLabels}
           isZoomed={isZoomed || isTrackingConvoy}
+          isMobile={isMobileViewport}
           labelRefs={labelRefs}
           waterLabelRefs={waterLabelRefs}
         />
@@ -949,6 +1055,7 @@ export function TurkeyMap3D({
           targetBlur={isZoomed ? 1.0 : isTrackingConvoy ? 0.38 : hoveredCity ? 0.28 : 0}
           targetDim={isZoomed ? 0.85 : isTrackingConvoy ? 0.35 : hoveredCity ? 0.28 : 0}
           hasHero={Boolean(heroCity) || isTrackingConvoy}
+          isMobile={isMobileViewport}
         />
       </Canvas>
 

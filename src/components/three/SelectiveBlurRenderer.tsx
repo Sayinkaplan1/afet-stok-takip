@@ -9,6 +9,8 @@ interface SelectiveBlurRendererProps {
   targetDim: number;
   /** Whether Layer 1 contains a hero province to composite sharply over the blurred background */
   hasHero: boolean;
+  /** Reduces blur render-target resolution & disables MSAA/extra pass on mobile GPUs */
+  isMobile?: boolean;
 }
 
 const VERTEX_SHADER = /* glsl */ `
@@ -60,6 +62,7 @@ export function SelectiveBlurRenderer({
   targetBlur,
   targetDim,
   hasHero,
+  isMobile = false,
 }: SelectiveBlurRendererProps) {
   const { gl, scene, camera, size } = useThree();
 
@@ -110,25 +113,26 @@ export function SelectiveBlurRenderer({
       format: THREE.RGBAFormat,
       type: THREE.UnsignedByteType,
       depthBuffer: true,
-      samples: 2,
+      samples: isMobile ? 0 : 2,
     };
 
     const rtA = new THREE.WebGLRenderTarget(1, 1, rtOpts);
     const rtB = new THREE.WebGLRenderTarget(1, 1, { ...rtOpts, depthBuffer: false, samples: 0 });
 
     return { orthoCam, quadGeo, hMat, vMat, hScene, vScene, rtA, rtB };
-  }, []);
+  }, [isMobile]);
 
-  // Keep render targets synced with canvas pixel size
+  // Keep render targets synced with canvas pixel size (half-scale on mobile -> ~78% fewer blur pixels)
   useEffect(() => {
     const dpr = gl.getPixelRatio();
-    const w = Math.max(1, Math.floor(size.width * dpr));
-    const h = Math.max(1, Math.floor(size.height * dpr));
+    const scale = isMobile ? 0.45 : 1.0;
+    const w = Math.max(1, Math.floor(size.width * dpr * scale));
+    const h = Math.max(1, Math.floor(size.height * dpr * scale));
     post.rtA.setSize(w, h);
     post.rtB.setSize(w, h);
     post.hMat.uniforms.uResolution.value.set(w, h);
     post.vMat.uniforms.uResolution.value.set(w, h);
-  }, [gl, size.width, size.height, post]);
+  }, [gl, size.width, size.height, post, isMobile]);
 
   useEffect(() => {
     return () => {
@@ -167,8 +171,8 @@ export function SelectiveBlurRenderer({
     }
 
     const dpr = gl.getPixelRatio();
-    // Multi-radius smooth blur scaled by DPR for identical look on Retina & 1080p screens
-    const blurRadius = blur * 4.2 * dpr;
+    // Multi-radius smooth blur scaled by DPR (and downsampled RT factor on mobile)
+    const blurRadius = blur * (isMobile ? 2.4 : 4.2) * dpr;
 
     // 1. Render background (Layer 0) into rtA
     camera.layers.set(0);
@@ -184,8 +188,8 @@ export function SelectiveBlurRenderer({
     gl.setRenderTarget(post.rtB);
     gl.render(post.hScene, post.orthoCam);
 
-    // 3. Second subtle pass (rtB -> rtA) when deeply zoomed for creamy lens bokeh
-    if (blur > 0.35) {
+    // 3. Second subtle pass (rtB -> rtA) on desktop when deeply zoomed for creamy lens bokeh
+    if (!isMobile && blur > 0.35) {
       post.hMat.uniforms.tDiffuse.value = post.rtB.texture;
       post.hMat.uniforms.uDirection.value.set(0, 1);
       post.hMat.uniforms.uRadius.value = blurRadius * 0.9;
@@ -201,7 +205,7 @@ export function SelectiveBlurRenderer({
 
     // 4. Vertical blur rtB -> Screen with calm mineral-paper dimming
     post.vMat.uniforms.tDiffuse.value = post.rtB.texture;
-    post.vMat.uniforms.uRadius.value = blurRadius * (blur > 0.35 ? 1.15 : 1.0);
+    post.vMat.uniforms.uRadius.value = blurRadius * (!isMobile && blur > 0.35 ? 1.15 : 1.0);
     post.vMat.uniforms.uDim.value = dim;
     gl.setRenderTarget(null);
     gl.autoClear = true;

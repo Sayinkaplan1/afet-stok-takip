@@ -23,18 +23,23 @@ export function svgToWorldXZ(sx: number, sy: number): [number, number] {
 }
 
 const geometryCache = new Map<string, Province3DMeshData>();
+const sharedSvgLoader = new SVGLoader();
 
 /**
  * Parses a province SVG path via Three.js SVGLoader and builds a true 3D
  * bevelled ExtrudeGeometry resting on the XZ plane (extruded upwards along +Y).
+ * `lowDetail` drastically reduces triangle count for mobile GPUs while keeping crisp silhouettes.
  */
-export function getProvince3DMeshData(city: ProvinceDisasterData): Province3DMeshData {
-  const cached = geometryCache.get(city.id);
+export function getProvince3DMeshData(
+  city: ProvinceDisasterData,
+  lowDetail = false,
+): Province3DMeshData {
+  const cacheKey = `${city.id}:${lowDetail ? 'lo' : 'hi'}`;
+  const cached = geometryCache.get(cacheKey);
   if (cached) return cached;
 
-  const loader = new SVGLoader();
   const markup = `<svg xmlns="http://www.w3.org/2000/svg"><path d="${city.path}" /></svg>`;
-  const parsed = loader.parse(markup);
+  const parsed = sharedSvgLoader.parse(markup);
 
   const shapes: THREE.Shape[] = [];
   for (const path of parsed.paths) {
@@ -44,9 +49,12 @@ export function getProvince3DMeshData(city: ProvinceDisasterData): Province3DMes
     }
   }
 
+  const shapeDivisions = lowDetail ? 5 : 10;
+  const holeDivisions = lowDetail ? 4 : 8;
+
   // Transform shapes from SVG coordinates into centered metric units (Y flipped so North = +Y in shape)
   const transformedShapes = shapes.map((shape) => {
-    const pts = shape.getPoints(12);
+    const pts = shape.getPoints(shapeDivisions);
     const mapped = pts.map(
       (p) => new THREE.Vector2((p.x - SVG_CENTER_X) * MAP_SCALE, -(p.y - SVG_CENTER_Y) * MAP_SCALE),
     );
@@ -54,7 +62,7 @@ export function getProvince3DMeshData(city: ProvinceDisasterData): Province3DMes
 
     if (shape.holes && shape.holes.length > 0) {
       shape.holes.forEach((hole) => {
-        const hPts = hole.getPoints(8).map(
+        const hPts = hole.getPoints(holeDivisions).map(
           (p) =>
             new THREE.Vector2((p.x - SVG_CENTER_X) * MAP_SCALE, -(p.y - SVG_CENTER_Y) * MAP_SCALE),
         );
@@ -70,8 +78,8 @@ export function getProvince3DMeshData(city: ProvinceDisasterData): Province3DMes
     bevelThickness: 0.042,
     bevelSize: 0.022,
     bevelOffset: 0,
-    bevelSegments: 3,
-    curveSegments: 8,
+    bevelSegments: lowDetail ? 1 : 2,
+    curveSegments: lowDetail ? 3 : 6,
   });
 
   // Rotate from XY+Z into tabletop XZ+Y (so +Y is upward extrusion, -Z is North, +Z is South)
@@ -88,8 +96,9 @@ export function getProvince3DMeshData(city: ProvinceDisasterData): Province3DMes
   // Build crisp top contour border line segments along the province perimeter
   const borderPositions: number[] = [];
   const topY = BASE_DEPTH + 0.048;
+  const borderDivisions = lowDetail ? 4 : 8;
   for (const shape of transformedShapes) {
-    const pts = shape.getPoints(10);
+    const pts = shape.getPoints(borderDivisions);
     for (let i = 0; i < pts.length; i++) {
       const a = pts[i];
       const b = pts[(i + 1) % pts.length];
@@ -113,6 +122,6 @@ export function getProvince3DMeshData(city: ProvinceDisasterData): Province3DMes
     depth,
   };
 
-  geometryCache.set(city.id, data);
+  geometryCache.set(cacheKey, data);
   return data;
 }
