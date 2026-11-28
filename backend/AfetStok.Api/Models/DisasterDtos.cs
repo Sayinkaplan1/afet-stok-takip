@@ -1,3 +1,5 @@
+using System.ComponentModel.DataAnnotations;
+
 namespace AfetStok.Api.Models;
 
 public sealed record CityStockItemDto(
@@ -49,16 +51,25 @@ public sealed record AidShipmentDto(
 );
 
 public sealed record UpdateStockRequest(
+    [property: Required, RegularExpression("^(cadir|gida|su|saglik|battaniye|jenerator)$", ErrorMessage = "Geçersiz stok kategorisi.")]
     string CategoryId,
+    [property: Range(-100000, 100000, ErrorMessage = "Stok değişimi -100.000 ile +100.000 arasında olmalıdır.")]
     int Delta,
+    [property: StringLength(250, ErrorMessage = "Açıklama en fazla 250 karakter olabilir.")]
     string? Note
 );
 
 public sealed record CreateShipmentRequest(
+    [property: Required, StringLength(40), RegularExpression("^[a-z0-9-]+$", ErrorMessage = "Geçersiz kaynak il kodu.")]
     string FromCityId,
+    [property: Required, StringLength(40), RegularExpression("^[a-z0-9-]+$", ErrorMessage = "Geçersiz hedef il kodu.")]
     string ToCityId,
+    [property: Required, RegularExpression("^(cadir|gida|su|saglik|battaniye|jenerator)$", ErrorMessage = "Geçersiz stok kategorisi.")]
     string CategoryId,
+    [property: Range(1, 250000, ErrorMessage = "Sevkiyat miktarı 1 ile 250.000 arasında olmalıdır.")]
     int Amount,
+    [property: Range(1, 5000, ErrorMessage = "Mesafe 1 ile 5.000 km arasında olmalıdır.")]
     int DistanceKm,
+    [property: Range(1, 10000, ErrorMessage = "Tahmini süre geçersiz.")]
     int EtaMinutes
 );

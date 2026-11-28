@@ -1,13 +1,15 @@
 using AfetStok.Api.Repositories;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace AfetStok.Api.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
-public sealed class HealthController(DisasterStockRepository repo) : ControllerBase
+public sealed class HealthController(DisasterStockRepository repo, IHostEnvironment env) : ControllerBase
 {
     [HttpGet]
+    [EnableRateLimiting("read")]
     public async Task<IActionResult> Get(CancellationToken ct)
     {
         try
@@ -17,7 +19,12 @@ public sealed class HealthController(DisasterStockRepository repo) : ControllerB
         }
         catch (Exception ex)
         {
-            return StatusCode(503, new { status = "degraded", database = "error", message = ex.Message });
+            return StatusCode(
+                503,
+                env.IsDevelopment()
+                    ? new { status = "degraded", database = "error", message = ex.Message }
+                    : new { status = "degraded", database = "unavailable", message = "Veritabanı bağlantısı geçici olarak kullanılamıyor." }
+            );
         }
     }
 }
